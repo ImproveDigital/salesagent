@@ -199,6 +199,17 @@ def _suppress_adapter_manual_approval(adapter: Any, operation: str) -> None:
         adapter.manual_approval_operations = tuple(op for op in operations if op != operation)
 
 
+def _skip_adapter_approval_for_reviewed_sandbox_creatives(
+    adapter: Any, sandbox_active: bool, creatives: Sequence[Any]
+) -> None:
+    """A sandbox buy books without approval, so creatives already approved in
+    the library are not held for a second approval at upload. A creative still
+    awaiting review keeps the adapter's gate."""
+    reviewed = list(creatives)
+    if sandbox_active and reviewed and all(str(getattr(c, "status", "")) == "approved" for c in reviewed):
+        _suppress_adapter_manual_approval(adapter, "add_creative_assets")
+
+
 class PackageAssignmentDict(TypedDict):
     """Internal dict format for passing package assignments to adapters."""
 
@@ -4849,6 +4860,7 @@ async def _create_media_buy_impl(
                     )
                     creatives_list = session.scalars(creative_stmt).all()
                     creatives_by_id = {str(c.creative_id): c for c in creatives_list}
+                    _skip_adapter_approval_for_reviewed_sandbox_creatives(adapter, sandbox_mode.active, creatives_list)
 
                     # Validate all creative IDs exist (match update_media_buy behavior)
                     found_creative_ids = set(creatives_by_id.keys())
