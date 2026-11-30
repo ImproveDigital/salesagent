@@ -15,6 +15,7 @@ See:
 from __future__ import annotations
 
 import logging
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +143,26 @@ def substitute_macros(url: str) -> str:
         )
 
     return result
+
+
+_UNRESOLVED_MACRO_VALUE = re.compile(r"^\{[A-Z0-9_]+\}$")
+
+
+def drop_unresolved_macro_params(url: str) -> str:
+    """Remove query parameters whose whole value is a macro GAM cannot fill.
+
+    A buyer macro with no GAM equivalent would otherwise reach the buyer's
+    server as the literal text ``{APP_BUNDLE}``. Leaving the parameter out is
+    what AdCP's ``omit_parameter`` behaviour asks of a seller that cannot
+    resolve a value. Everything else in the URL is kept byte for byte.
+    """
+    base, separator, query = url.partition("?")
+    if not separator:
+        return url
+    query, hash_mark, fragment = query.partition("#")
+    kept = [part for part in query.split("&") if not _UNRESOLVED_MACRO_VALUE.match(part.partition("=")[2])]
+    rebuilt = base + ("?" + "&".join(kept) if kept else "")
+    return rebuilt + hash_mark + fragment
 
 
 def substitute_tracking_urls(tracking_urls: list[str]) -> list[str]:

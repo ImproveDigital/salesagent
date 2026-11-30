@@ -874,7 +874,13 @@ class GoogleAdManager(AdServerAdapter):
                 self.log(f"[yellow]Warning: Could not approve order {order_id}: {approval_error}[/yellow]")
 
         except Exception as e:
-            error_msg = f"Order created but failed to create line items: {str(e)}"
+            # The order has no usable line items; archive it so a refused buy
+            # does not leave an empty order behind in the ad server.
+            archived = self.orders_manager.archive_order(order_id)
+            error_msg = (
+                f"Failed to create line items: {str(e)} "
+                f"(order {order_id} {'was archived' if archived else 'could not be archived and remains in the ad server'})"
+            )
             self.log(f"[red]Error: {error_msg}[/red]")
 
             # CRITICAL: Return media_buy_id=None to indicate failure

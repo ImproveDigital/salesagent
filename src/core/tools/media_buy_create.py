@@ -265,6 +265,7 @@ from src.core.helpers.creative_helpers import (
     adapter_asset_requires_dimensions,
     advertiser_industry_value,
     build_adapter_asset_from_stored_creative,
+    complete_creative_delivery,
     extract_click_url,
     extract_impression_tracker_url,
     extract_media_url_and_dimensions,
@@ -842,6 +843,9 @@ def _creative_booking_errors(creative: Any, require_click_url: bool) -> list[str
     # Extract URL and dimensions using shared helper
     errors: list[str] = []
     url, width, height = extract_media_url_and_dimensions(creative_data, format_spec)
+    url, width, height, _snippet = complete_creative_delivery(
+        creative_data, getattr(creative, "format_parameters", None), url, width, height
+    )
     format_id = str(creative.format or "")
     format_type = str(getattr(format_spec, "type", "") or "").lower()
     requires_dimensions = format_type not in {"audio"} and "vast" not in format_id.lower()
@@ -1936,6 +1940,9 @@ def execute_approved_media_buy(media_buy_id: str, tenant_id: str) -> tuple[bool,
 
                     # Extract URL and dimensions using shared helper
                     url, width, height = extract_media_url_and_dimensions(creative_data, format_spec)
+                    url, width, height, snippet = complete_creative_delivery(
+                        creative_data, creative.format_parameters, url, width, height
+                    )
 
                     # Extract click-through URL separately from media URL (with macro substitution)
                     click_url = extract_click_url(creative_data, format_spec)
@@ -1961,6 +1968,10 @@ def execute_approved_media_buy(media_buy_id: str, tenant_id: str) -> tuple[bool,
                     # Add impression tracker URL in the format expected by GAM adapter
                     if impression_tracker_url:
                         asset["delivery_settings"] = {"tracking_urls": {"impression": [impression_tracker_url]}}
+                    if snippet:
+                        asset["snippet"] = snippet
+                        asset["snippet_type"] = "html"
+                        asset["trackers_in_snippet"] = True
 
                     # GAM requires width, height, and url for creative upload
                     # Validate required fields and accumulate all errors
@@ -2190,6 +2201,7 @@ def push_creative_to_existing_buy(
             # Build the asset dict — same shape as execute_approved_media_buy.
             from src.core.format_resolver import get_format
             from src.core.helpers.creative_helpers import (
+                complete_creative_delivery,
                 extract_click_url,
                 extract_impression_tracker_url,
                 extract_media_url_and_dimensions,
@@ -2208,6 +2220,9 @@ def push_creative_to_existing_buy(
                 format_spec = None
 
             url, width, height = extract_media_url_and_dimensions(creative_data, format_spec)
+            url, width, height, snippet = complete_creative_delivery(
+                creative_data, creative.format_parameters, url, width, height
+            )
             click_url = extract_click_url(creative_data, format_spec)
             impression_tracker_url = extract_impression_tracker_url(creative_data, format_spec)
 
@@ -2229,6 +2244,10 @@ def push_creative_to_existing_buy(
             }
             if impression_tracker_url:
                 asset["delivery_settings"] = {"tracking_urls": {"impression": [impression_tracker_url]}}
+            if snippet:
+                asset["snippet"] = snippet
+                asset["snippet_type"] = "html"
+                asset["trackers_in_snippet"] = True
 
             # Resolve the GAM order id. Native AdCP buys use the GAM
             # order id as their media_buy_id; gam_import buys carry it

@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from src.core.schemas import AssetStatus
+from src.core.security.url_validator import check_url_ssrf
 
 from ..utils.validation import GAMValidator
 
@@ -27,6 +28,59 @@ logger = logging.getLogger(__name__)
 # anchors on the trailing 8-hex-and-index suffix and treats everything
 # between "pkg_" and that suffix as the product_id.
 _PACKAGE_ID_RE = re.compile(r"^pkg_(?P<product_id>.+)_(?P<rand>[0-9a-f]{8})_(?P<idx>\d+)$")
+
+# GAM takes an HTML5 creative as an uploaded zip, not as a URL. Bundles are
+# fetched once at trafficking time; a bundle larger than this is refused
+# rather than buffered.
+MAX_HTML5_BUNDLE_BYTES = 10 * 1024 * 1024
+_HTML5_BUNDLE_TIMEOUT_SECONDS = 30.0
+
+
+def _is_zip_url(url: Any) -> bool:
+    return isinstance(url, str) and urlparse(url).path.lower().endswith(".zip")
+
+
+def fetch_html5_bundle(url: str) -> bytes:
+    """Download an HTML5 zip bundle for upload to GAM.
+
+    Raises:
+        ValueError: The URL is not safe to fetch, the download failed, or the
+            content is too large or not a zip archive.
+    """
+    import io
+    import zipfile
+
+    import httpx
+
+    is_safe, reason = check_url_ssrf(url, require_https=True)
+    if not is_safe:
+        raise ValueError(f"HTML5 bundle URL refused: {reason}")
+
+    content = bytearray()
+    try:
+        # No redirects: a redirect target has not been through the safety check.
+        with httpx.stream("GET", url, timeout=_HTML5_BUNDLE_TIMEOUT_SECONDS, follow_redirects=False) as response:
+            if response.status_code != 200:
+                raise ValueError(f"HTML5 bundle download returned HTTP {response.status_code}")
+            for chunk in response.iter_bytes():
+                content.extend(chunk)
+                if len(content) > MAX_HTML5_BUNDLE_BYTES:
+                    raise ValueError(f"HTML5 bundle is larger than {MAX_HTML5_BUNDLE_BYTES // (1024 * 1024)} MB")
+    except httpx.HTTPError as exc:
+        raise ValueError(f"HTML5 bundle download failed: {exc}") from exc
+
+    if not zipfile.is_zipfile(io.BytesIO(content)):
+        raise ValueError("HTML5 bundle is not a zip archive")
+    return bytes(content)
+
+
+def _loggable_creative(creative: dict[str, Any]) -> dict[str, Any]:
+    """A creative payload safe to log: uploaded file bytes are replaced by their size."""
+    asset = creative.get("html5Asset")
+    if not isinstance(asset, dict) or "assetByteArray" not in asset:
+        return creative
+    size = len(asset["assetByteArray"] or b"")
+    return {**creative, "html5Asset": {**asset, "assetByteArray": f"<{size} bytes>"}}
 
 
 def _extract_product_id_from_package_id(package_id: str) -> str | None:
@@ -237,7 +291,7 @@ class GAMCreativesManager:
                     # DEBUG: Log the exact creative being sent to GAM
                     logger.info(f"[DEBUG] Creating creative with fields: {list(creative.keys())}")
                     logger.info(f"[DEBUG] Creative type: {creative.get('xsi_type')}")
-                    logger.info(f"[DEBUG] Creative data: {creative}")
+                    logger.info(f"[DEBUG] Creative data: {_loggable_creative(creative)}")
                     created_creatives = creative_service.createCreatives([creative])
                     if not created_creatives:
                         logger.error(f"Failed to create creative {asset['creative_id']} - no creatives returned")
@@ -673,6 +727,11 @@ class GAMCreativesManager:
     def _create_html5_creative(self, asset: dict[str, Any]) -> dict[str, Any]:
         """Create an HTML5 creative for GAM."""
         width, height = self._get_creative_dimensions(asset)
+
+        bundle_url = next((u for u in (asset.get("media_url"), asset.get("url")) if _is_zip_url(u)), None)
+        if bundle_url:
+            return self._create_html5_bundle_creative(asset, bundle_url, width, height)
+
         html_source = self._get_html5_source(asset)
 
         creative = {
@@ -682,6 +741,38 @@ class GAMCreativesManager:
             "size": {"width": width, "height": height},
             "htmlSnippet": html_source,
         }
+
+        self._add_tracking_urls_to_creative(creative, asset)
+        return creative
+
+    def _create_html5_bundle_creative(
+        self, asset: dict[str, Any], bundle_url: str, width: int, height: int
+    ) -> dict[str, Any]:
+        """Create a GAM ``Html5Creative`` from a zip bundle the buyer hosts.
+
+        GAM serves the bundle itself, so the zip is uploaded with the creative.
+        The buyer's click URL is pinged as a click tracker: the bundle decides
+        where a click navigates, GAM has no destination field on this type.
+        """
+        from ..utils.macros import drop_unresolved_macro_params, substitute_macros
+
+        creative_id = str(asset.get("creative_id", "unknown"))
+        bundle = b"" if self.dry_run else fetch_html5_bundle(bundle_url)
+        creative: dict[str, Any] = {
+            "xsi_type": "Html5Creative",
+            "name": asset.get("name", f"AdCP HTML5 Creative {creative_id}"),
+            "advertiserId": self.advertiser_id,
+            "size": {"width": width, "height": height},
+            # The format option fixes the slot size; the bundle need not declare one.
+            "overrideSize": True,
+            "html5Asset": {
+                "fileName": f"{re.sub(r'[^A-Za-z0-9_.-]', '_', creative_id)}.zip",
+                "assetByteArray": bundle,
+            },
+        }
+        click_url = asset.get("click_url")
+        if click_url:
+            creative["thirdPartyClickTrackingUrl"] = drop_unresolved_macro_params(substitute_macros(str(click_url)))
 
         self._add_tracking_urls_to_creative(creative, asset)
         return creative
@@ -918,8 +1009,34 @@ class GAMCreativesManager:
             processed_urls = substitute_tracking_urls(impression_urls)
             creative_type = creative.get("xsi_type", "")
 
+            # A URL-served tag is trafficked as an HTML snippet, and its tracker
+            # rides in the same snippet as a pixel: GAM expands its macros there,
+            # while the tracking-URL field refuses a URL that carries one.
+            if creative_type == "ThirdPartyCreative" and asset.get("trackers_in_snippet"):
+                from html import escape
+
+                from ..utils.macros import drop_unresolved_macro_params
+
+                pixels = "".join(
+                    f'<img src="{escape(drop_unresolved_macro_params(url), quote=True)}" width="1" height="1" '
+                    'style="display:none" alt="">'
+                    for url in processed_urls
+                )
+                creative["snippet"] = f"{creative.get('snippet', '')}{pixels}"
+
             # Creative types that use thirdPartyImpressionTrackingUrls (string[])
-            if creative_type in ["ThirdPartyCreative", "ImageRedirectCreative", "CustomCreative", "TemplateCreative"]:
+            elif creative_type in [
+                "ThirdPartyCreative",
+                "ImageRedirectCreative",
+                "CustomCreative",
+                "TemplateCreative",
+                "Html5Creative",
+            ]:
+                from ..utils.macros import drop_unresolved_macro_params
+
+                # A macro GAM cannot fill would reach this URL field as literal
+                # ``{TOKEN}`` text, which is not a valid URL.
+                processed_urls = [drop_unresolved_macro_params(url) for url in processed_urls]
                 existing_urls = creative.get("thirdPartyImpressionTrackingUrls", [])
                 creative["thirdPartyImpressionTrackingUrls"] = existing_urls + [
                     url for url in processed_urls if url not in existing_urls

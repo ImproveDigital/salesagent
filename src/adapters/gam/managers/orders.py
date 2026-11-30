@@ -8,7 +8,7 @@ for Google Ad Manager orders.
 import logging
 import math
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -64,6 +64,20 @@ def _gam_datetime(dt: datetime, tz_id: str) -> dict[str, Any]:
         "minute": local.minute,
         "second": local.second,
     }
+
+
+# A start this close to "now" is sent as an immediate start. An ``asap`` buy
+# resolves to the request instant, and by the time the line item reaches GAM
+# that instant has passed — GAM refuses a start date in the past.
+_IMMEDIATE_START_WINDOW = timedelta(minutes=5)
+
+
+def _line_item_start(start_time: datetime, tz_id: str) -> dict[str, Any]:
+    """The GAM line item start: an immediate start for "now or earlier", else the date."""
+    start_utc = start_time if start_time.tzinfo is not None else start_time.replace(tzinfo=UTC)
+    if start_utc <= datetime.now(UTC) + _IMMEDIATE_START_WINDOW:
+        return {"startDateTimeType": "IMMEDIATELY"}
+    return {"startDateTime": {**_gam_datetime(start_time, tz_id), "timeZoneId": tz_id}}
 
 
 def _build_custom_criteria_set(custom_targeting_keys: dict[str, Any]) -> dict[str, Any] | None:
@@ -960,10 +974,7 @@ class GAMOrdersManager:
                 },
                 "creativeRotationType": impl_config.get("creative_rotation_type", "EVEN"),
                 "deliveryRateType": impl_config.get("delivery_rate_type", "EVENLY"),
-                "startDateTime": {
-                    **_gam_datetime(start_time, impl_config.get("time_zone", DEFAULT_GAM_TIME_ZONE)),
-                    "timeZoneId": impl_config.get("time_zone", DEFAULT_GAM_TIME_ZONE),
-                },
+                **_line_item_start(start_time, impl_config.get("time_zone", DEFAULT_GAM_TIME_ZONE)),
                 "endDateTime": {
                     **_gam_datetime(end_time, impl_config.get("time_zone", DEFAULT_GAM_TIME_ZONE)),
                     "timeZoneId": impl_config.get("time_zone", DEFAULT_GAM_TIME_ZONE),

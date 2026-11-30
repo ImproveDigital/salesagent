@@ -24,6 +24,7 @@ from src.core.helpers.creative_helpers import (
     _validate_creative_assets,
     adapter_asset_requires_dimensions,
     build_adapter_asset_from_stored_creative,
+    complete_creative_delivery,
     extract_click_url,
     extract_impression_tracker_url,
     extract_media_url_and_dimensions,
@@ -45,6 +46,7 @@ __all__ = [
     "FormatInfo",
     "FormatParameters",
     # URL extraction helpers
+    "complete_creative_delivery",
     "extract_media_url_and_dimensions",
     "extract_click_url",
     "extract_impression_tracker_url",

@@ -20,8 +20,9 @@ from src.core.tools.media_buy_create import (
     _package_flight_config,
 )
 
-BUY_START = datetime(2026, 11, 26, 21, 0, tzinfo=UTC)
-BUY_END = datetime(2026, 11, 29, 21, 0, tzinfo=UTC)
+# Future dates: a line item starting "now" is sent to GAM as an immediate start instead.
+BUY_START = (datetime.now(UTC) + timedelta(days=10)).replace(hour=21, minute=0, second=0, microsecond=0)
+BUY_END = BUY_START + timedelta(days=3)
 FIRST_END = BUY_START + timedelta(hours=1)
 SECOND_START = FIRST_END + timedelta(minutes=5)
 
@@ -157,8 +158,9 @@ def _create_line_items(packages: list[Any]) -> list[dict[str, Any]]:
     return service.created
 
 
-def _hour(gam_datetime: dict[str, Any]) -> tuple[int, int, int]:
-    return (gam_datetime["date"]["day"], gam_datetime["hour"], gam_datetime["minute"])
+def _hour(gam_datetime: dict[str, Any]) -> tuple[int, int, int, int, int]:
+    date = gam_datetime["date"]
+    return (date["year"], date["month"], date["day"], gam_datetime["hour"], gam_datetime["minute"])
 
 
 class TestGamLineItemsForPackagesOnOneProduct:
@@ -186,3 +188,33 @@ class TestGamLineItemsForPackagesOnOneProduct:
 
         assert first["name"] != second["name"]
         assert second["name"].endswith("#2")
+
+
+class TestGamLineItemStart:
+    """An ``asap`` buy resolves to the request instant, which has passed by the time GAM sees it."""
+
+    def test_line_item_starting_now_is_sent_as_an_immediate_start(self):
+        now = datetime.now(UTC)
+        (line_item,) = _create_line_items([_gam_package("pkg_1", now - timedelta(seconds=40), now + timedelta(days=3))])
+
+        assert line_item["startDateTimeType"] == "IMMEDIATELY"
+        assert "startDateTime" not in line_item
+
+    def test_line_item_starting_later_keeps_its_start_date(self):
+        (line_item,) = _create_line_items([_gam_package("pkg_1", SECOND_START, BUY_END)])
+
+        assert "startDateTimeType" not in line_item
+        assert _hour(line_item["startDateTime"])[:3] == (SECOND_START.year, SECOND_START.month, SECOND_START.day)
+
+    def test_back_to_back_packages_on_an_asap_buy(self):
+        """First package starts now and ends in an hour; the second starts after it."""
+        now = datetime.now(UTC)
+        first, second = _create_line_items(
+            [
+                _gam_package("pkg_1", now, now + timedelta(hours=1)),
+                _gam_package("pkg_2", now + timedelta(hours=1, minutes=5), now + timedelta(days=3)),
+            ]
+        )
+
+        assert first["startDateTimeType"] == "IMMEDIATELY"
+        assert "startDateTime" in second

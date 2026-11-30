@@ -324,6 +324,7 @@ def _convert_creative_to_adapter_asset(creative: Creative, package_assignments: 
                 asset["snippet_type"] = "javascript"
             else:
                 asset["snippet_type"] = "html"
+                asset["trackers_in_snippet"] = True
 
         elif "url" in primary_asset:
             # Image or Video asset (has url, no content)
@@ -487,6 +488,7 @@ def build_adapter_asset_from_stored_creative(
     format_id = str(creative.format)
     format_ref = _format_ref_dict(str(creative.agent_url), format_id, format_parameters)
     url, width, height = extract_media_url_and_dimensions(creative_data, format_spec)
+    url, width, height, snippet = complete_creative_delivery(creative_data, format_parameters, url, width, height)
     click_url = extract_click_url(creative_data, format_spec)
     impression_tracker_url = extract_impression_tracker_url(creative_data, format_spec)
     duration_ms = format_parameters.get("duration_ms")
@@ -516,6 +518,10 @@ def build_adapter_asset_from_stored_creative(
         asset["duration"] = duration_seconds
     if impression_tracker_url:
         asset["delivery_settings"] = {"tracking_urls": {"impression": [impression_tracker_url]}}
+    if snippet:
+        asset["snippet"] = snippet
+        asset["snippet_type"] = "html"
+        asset["trackers_in_snippet"] = True
     return asset
 
 
@@ -832,6 +838,70 @@ IMPRESSION_TRACKER_ASSET_IDS = {
     "pixel",
     "impression_pixel",
 }
+
+
+# Asset ids that carry a display tag served from a URL (the canonical
+# ``display_tag`` slot). The ad server calls this URL at impression time.
+TAG_URL_ASSET_IDS = ("tag_url",)
+
+
+def extract_tag_url(creative_data: dict[str, Any]) -> str | None:
+    """The URL of a display tag creative, or None when the creative is not a tag."""
+    assets = creative_data.get("assets")
+    if not isinstance(assets, dict):
+        return None
+    for asset_id in TAG_URL_ASSET_IDS:
+        asset = assets.get(asset_id)
+        if isinstance(asset, dict) and asset.get("url"):
+            return str(asset["url"])
+    return None
+
+
+def _format_dimension(format_parameters: Any, key: str) -> int | None:
+    value = format_parameters.get(key) if isinstance(format_parameters, dict) else None
+    try:
+        return int(value) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
+def tag_snippet(tag_url: str, width: int, height: int) -> str:
+    """HTML that renders a URL-served display tag in a fixed-size frame."""
+    from html import escape
+
+    return (
+        f'<iframe src="{escape(tag_url, quote=True)}" width="{width}" height="{height}" '
+        'frameborder="0" scrolling="no" marginwidth="0" marginheight="0" style="border:0"></iframe>'
+    )
+
+
+def complete_creative_delivery(
+    creative_data: dict[str, Any],
+    format_parameters: Any,
+    url: str | None,
+    width: int | None,
+    height: int | None,
+) -> tuple[str | None, int | None, int | None, str | None]:
+    """Fill in what an asset lookup cannot find: a tag's URL and a size from the format.
+
+    AdCP puts a creative's size on its format option, not on the creative, so a
+    tag or HTML5 creative carries no width/height asset. A tag creative has no
+    media asset either: its ``tag_url`` is the thing to serve.
+
+    Returns ``(url, width, height, snippet)``; ``snippet`` is the HTML for the
+    ad server when the creative is a URL-served tag, else None.
+    """
+    format_width = _format_dimension(format_parameters, "width")
+    format_height = _format_dimension(format_parameters, "height")
+    tag_url = extract_tag_url(creative_data)
+    if tag_url is None:
+        return url, width or format_width, height or format_height, None
+
+    # The format option's size is the tag's size; a backup image may differ.
+    width = format_width or width
+    height = format_height or height
+    snippet = tag_snippet(tag_url, width, height) if width and height else None
+    return tag_url, width, height, snippet
 
 
 def extract_media_url_and_dimensions(
