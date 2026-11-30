@@ -342,6 +342,22 @@ def _log_verify_failure(
         logger.exception("SIGNING-DIAG logging itself failed")
 
 
+# AdCP operations a buyer may sign. The middleware verifies a signature on any
+# buyer-protocol request; this is the list advertised in get_adcp_capabilities.
+SIGNATURE_VERIFIED_OPERATIONS: tuple[str, ...] = (
+    "create_media_buy",
+    "update_media_buy",
+    "sync_creatives",
+    "sync_accounts",
+    "get_products",
+    "get_media_buys",
+    "get_media_buy_delivery",
+    "list_creatives",
+    "list_accounts",
+    "provide_performance_feedback",
+)
+
+
 class SigningVerifyMiddleware:
     """Verify RFC 9421 signatures on inbound buyer-protocol requests.
 
@@ -373,7 +389,10 @@ class SigningVerifyMiddleware:
         )
         # Narrow the env-var read to VerifierCapability's Literal so mypy is
         # happy at the call site. Reject anything outside the spec set.
-        env_digest = covers_digest or os.environ.get("ADCP_SIGNING_COVERS_DIGEST", "either")
+        # AdCP 3.2: an accepted signature on a request with a body must cover
+        # its content digest. This is what ``request_signing`` in
+        # get_adcp_capabilities declares, so the default has to match it.
+        env_digest = covers_digest or os.environ.get("ADCP_SIGNING_COVERS_DIGEST", "required")
         if env_digest not in ("required", "forbidden", "either"):
             raise ValueError(
                 f"ADCP_SIGNING_COVERS_DIGEST must be one of 'required'/'forbidden'/'either' (got {env_digest!r})"
@@ -737,7 +756,7 @@ class SigningVerifyMiddleware:
         # cascade internally. ``await resolver(kid)`` triggers a brand.json
         # re-walk if the kid hasn't been seen, so JWKS rotation propagates
         # without operator action.
-        jwk = await async_brand_resolver(kid)
+        jwk, async_brand_resolver = await cache.resolve_key(tenant_id, principal_id, brand_domain, kid)
         if jwk is None:
             raise SignatureVerificationError(
                 REQUEST_SIGNATURE_KEY_UNKNOWN,

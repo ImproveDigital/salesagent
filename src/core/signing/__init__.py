@@ -26,7 +26,7 @@ from src.core.signing.buyer_agent_jwks_cache import (
     brand_json_url_for,
     get_buyer_agent_jwks_cache,
 )
-from src.core.signing.middleware import SigningVerifyMiddleware
+from src.core.signing.middleware import SIGNATURE_VERIFIED_OPERATIONS, SigningVerifyMiddleware
 from src.core.signing.replay_store import (
     bootstrap_replay_store,
     get_replay_store,
@@ -40,6 +40,7 @@ from src.core.signing.verified_state import (
 
 __all__ = [
     "BuyerAgentJwksCache",
+    "SIGNATURE_VERIFIED_OPERATIONS",
     "SigningVerifyMiddleware",
     "VerifiedRequestState",
     "bootstrap_replay_store",

@@ -29,9 +29,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from typing import TYPE_CHECKING
+import re
+from typing import TYPE_CHECKING, Any
 
-from adcp.signing.brand_jwks import BrandJsonJwksResolver
+from adcp.signing.brand_jwks import BrandJsonJwksResolver, BrandJsonResolverError
 from cachetools import LRUCache
 
 if TYPE_CHECKING:
@@ -60,6 +61,17 @@ def brand_json_url_for(brand_domain: str) -> str:
     """Convention: each buyer publishes brand.json at the well-known path on
     their typed domain. This is the trust-root URL the resolver walks."""
     return f"https://{brand_domain.strip('/')}/.well-known/brand.json"
+
+
+_AMBIGUOUS_CHOICES = re.compile(r"\(choices: ([^)]*)\)")
+
+
+def _ambiguous_agent_ids(message: str) -> list[str]:
+    """Agent ids the library lists when a brand.json has several agents of one type."""
+    match = _AMBIGUOUS_CHOICES.search(message)
+    if match is None:
+        return []
+    return [choice.strip() for choice in match.group(1).split(",") if choice.strip() and "<no-id>" not in choice]
 
 
 class BuyerAgentJwksCache:
@@ -115,6 +127,56 @@ class BuyerAgentJwksCache:
                 self._resolvers.maxsize,
             )
             self._schedule_close(evicted_resolver)
+        return resolver
+
+    async def resolve_key(
+        self, tenant_id: str, principal_id: str, brand_domain: str, kid: str
+    ) -> tuple[dict[str, Any] | None, BrandJsonJwksResolver]:
+        """Resolve ``kid`` under the buyer's brand domain; return the key and the resolver that found it.
+
+        A brand.json may list several buying agents (one house, several
+        buying brands), each with its own JWKS. The library resolver then
+        needs an agent id, which an operator-typed brand domain does not give
+        us. Every buying agent under the configured domain is equally trusted
+        — brand.json is the trust root — so the key is looked up in each
+        agent's JWKS in turn.
+        """
+        resolver = self.resolver_for(tenant_id, principal_id, brand_domain)
+        try:
+            return await resolver(kid), resolver
+        except BrandJsonResolverError as exc:
+            if exc.code != "agent_ambiguous":
+                raise
+            agent_ids = _ambiguous_agent_ids(str(exc))
+            if not agent_ids:
+                raise
+
+        for agent_id in agent_ids:
+            agent_resolver = self._agent_resolver(tenant_id, principal_id, brand_domain, agent_id)
+            jwk = await agent_resolver(kid)
+            if jwk is not None:
+                return jwk, agent_resolver
+        return None, resolver
+
+    def _agent_resolver(
+        self, tenant_id: str, principal_id: str, brand_domain: str, agent_id: str
+    ) -> BrandJsonJwksResolver:
+        """Cached resolver pinned to one agent of a multi-agent brand.json.
+
+        Keyed by brand domain as well, so changing the principal's domain
+        never reuses a resolver built for the old one.
+        """
+        key = (tenant_id, f"{principal_id}#{brand_domain}#{agent_id}")
+        cached = self._resolvers.get(key)
+        if cached is not None:
+            return cached
+        resolver = BrandJsonJwksResolver(
+            brand_json_url=brand_json_url_for(brand_domain),
+            agent_type="buying",
+            agent_id=agent_id,
+            allow_private_destinations=_allow_private_destinations(),
+        )
+        self._resolvers[key] = resolver
         return resolver
 
     def invalidate(self, tenant_id: str, principal_id: str) -> None:

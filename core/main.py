@@ -51,6 +51,7 @@ from adcp.decisioning.capabilities import (
     Adcp,
     IdempotencySupported,
     MediaBuy,
+    RequestSigning,
     Signals,
     SignalsFeatures,
     SupportedProtocol,
@@ -141,7 +142,7 @@ from src.core.embedded_identity_tokens import TOKEN_PREFIX, resolve_embedded_ide
 from src.core.env import env_bool
 from src.core.middleware.embedded_buyer_auth_bridge import EmbeddedBuyerAuthBridgeMiddleware
 from src.core.middleware.tracing import TracingMiddleware
-from src.core.signing import SigningVerifyMiddleware
+from src.core.signing import SIGNATURE_VERIFIED_OPERATIONS, SigningVerifyMiddleware
 from src.core.telemetry import shutdown_telemetry
 
 logger = logging.getLogger(__name__)
@@ -661,6 +662,18 @@ def build_router() -> LazyPlatformRouter:
         # not a creative agent (no ``build_creative`` / ``preview_creative``).
         creative=CapabilitiesCreative(has_creative_library=True),
         webhook_signing=WebhookSigning(supported=False, legacy_hmac_fallback=True),
+        # ``SigningVerifyMiddleware`` verifies an RFC 9421 signature on any
+        # buyer request that carries one, against the brand domain configured
+        # for that buyer. Nothing is listed in ``required_for``: an unsigned
+        # request is accepted on its bearer token unless the operator marks
+        # the buyer as signing-required. AdCP 3.2 requires every accepted
+        # signature to cover the body digest, which the middleware enforces.
+        request_signing=RequestSigning(
+            supported=True,
+            covers_content_digest="required",
+            required_for=[],
+            supported_for=list(SIGNATURE_VERIFIED_OPERATIONS),
+        ),
         supported_protocols=[SupportedProtocol.media_buy, SupportedProtocol.signals],
     )
     # ProposalManager is wired per-tenant. Today every active tenant
