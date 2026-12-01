@@ -31,6 +31,7 @@ For development without DNS::
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 import os
 import re
@@ -78,7 +79,7 @@ from adcp.server.spec_compat import _spec_compat_hooks_impl
 from starlette.middleware.cors import CORSMiddleware
 
 from src.core.auth import get_principal_from_context
-from src.core.slim_schemas import compact_tool_schemas
+from src.core.slim_schemas import compact_tool_schemas, compacting
 
 # Optionally compact the adcp tool definitions served on tools/list.
 #
@@ -113,6 +114,13 @@ _ensure_pydantic_schemas_applied()
 
 if os.environ.get("ADCP_COMPACT_TOOL_SCHEMAS", "").lower() == "true":
     compact_tool_schemas(ADCP_TOOL_DEFINITIONS)
+    # A version-pinned server (every adcp 8 server) advertises the bundled wire
+    # schemas instead of ADCP_TOOL_DEFINITIONS, so compact what the SDK builds
+    # when it registers the MCP tools as well.
+    # ``adcp.server.serve`` the attribute is the serve() function, so the
+    # module has to be looked up by name.
+    _adcp_serve: Any = importlib.import_module("adcp.server.serve")
+    _adcp_serve.get_tools_for_handler = compacting(_adcp_serve.get_tools_for_handler)
 
 from sqlalchemy import select
 
@@ -632,7 +640,9 @@ def build_router() -> LazyPlatformRouter:
         # in :func:`src.core.tools.accounts._check_billing_policy` —
         # capabilities advertises what the seller offers, sync_accounts
         # enforces who can use it.
-        account=CapabilitiesAccount(supported_billing=["operator", "agent"]),
+        # Sandbox accounts are served (zero-budget bookings against the tenant's
+        # sandbox advertiser); the SDK default tells buyers there are none.
+        account=CapabilitiesAccount(supported_billing=["operator", "agent"], sandbox=True),
         media_buy=MediaBuy(
             supported_pricing_models=["cpm"],
             # ``get_products`` serves ``buying_mode="wholesale"`` (the raw

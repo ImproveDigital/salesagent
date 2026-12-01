@@ -42,6 +42,10 @@ against the full Pydantic request model.
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Callable
+from typing import Any
+
 # ---------------------------------------------------------------------------
 # create_media_buy
 # ---------------------------------------------------------------------------
@@ -1233,3 +1237,21 @@ def compact_tool_schemas(tool_defs: list[dict]) -> None:
         if slim is not None:
             tool["inputSchema"] = slim
         tool.pop("outputSchema", None)
+
+
+def compacting(get_tools: Callable[..., list[dict[str, Any]]]) -> Callable[..., list[dict[str, Any]]]:
+    """Wrap the SDK's tool-definition builder so its result is compacted.
+
+    A server pinned to an AdCP version builds each ``tools/list`` definition
+    from the bundled wire schemas and ignores ``ADCP_TOOL_DEFINITIONS``, so
+    compacting that list at startup does not reach what is advertised.
+    """
+
+    @functools.wraps(get_tools)
+    def compacted(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        tool_defs = get_tools(*args, **kwargs)
+        # A names-only listing carries no schemas to compact.
+        compact_tool_schemas([tool for tool in tool_defs if "inputSchema" in tool])
+        return tool_defs
+
+    return compacted
