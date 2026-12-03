@@ -1110,6 +1110,19 @@ class GAMCreativesManager:
         # VAST configuration would be implemented here
         logger.info(f"Configuring VAST creative {asset['creative_id']} for line items")
 
+    def _booked_line_item_ids(self, package_ids: list[str]) -> dict[str, Any]:
+        """Line item stored for each package when its order was booked, by package id."""
+        tenant_id = getattr(self.adapter, "tenant_id", None)
+        if self.dry_run or not tenant_id or not package_ids:
+            return {}
+        from src.core.database.database_session import get_db_session
+        from src.core.database.repositories.media_buy import MediaBuyRepository
+
+        with get_db_session() as session:
+            stored = MediaBuyRepository(session, tenant_id).get_line_item_ids_for_packages(package_ids)
+        # GAM line item ids are numeric; keep them in the form the API returns them.
+        return {package_id: int(value) if value.isdigit() else value for package_id, value in stored.items()}
+
     def _associate_creative_with_line_items(
         self,
         gam_creative_id: str,
@@ -1137,15 +1150,16 @@ class GAMCreativesManager:
         """
         # Extract package IDs and weights using helper (supports legacy and new formats)
         package_info = _extract_package_info(asset.get("package_assignments", []))
+        # The line item booked for each package. Several packages can share a
+        # product, so the product id in a line item's name does not identify one.
+        booked_line_item_ids = self._booked_line_item_ids([package_id for package_id, _ in package_info])
 
         for package_id, weight in package_info:
-            # Line item map is keyed by line item name
-            # Package IDs are like "pkg_prod_XXXXXX_YYYYYYYY_N"
-            # We need to match them by product ID using multiple strategies
-            line_item_id = None
+            line_item_id: Any = booked_line_item_ids.get(package_id)
 
-            # Extract product ID from package_id: "pkg_prod_2215c038_..." -> "prod_2215c038"
-            product_id = _extract_product_id_from_package(package_id)
+            # No stored line item (older buys): fall back to the line item name.
+            # Package IDs are like "pkg_prod_XXXXXX_YYYYYYYY_N"; extract "prod_XXXXXX".
+            product_id = None if line_item_id else _extract_product_id_from_package(package_id)
             if product_id:
                 logger.info(f"[DEBUG] Looking for line item matching product_id '{product_id}'")
                 # Try multiple matching strategies for flexibility with different naming templates:

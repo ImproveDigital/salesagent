@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from src.adapters.gam.managers.creatives import GAMCreativesManager
 from src.adapters.google_ad_manager import GoogleAdManager
 from src.core.tools.media_buy_create import _package_line_item_id
 
@@ -81,3 +82,52 @@ class TestGamAssociateCreatives:
         results = _adapter(service).associate_creatives(["111"], ["987"])
 
         assert results[0]["status"] == "failed"
+
+
+FIRST_PACKAGE = "pkg_prod_9a3b548c_3caf6bbe_1"
+SECOND_PACKAGE = "pkg_prod_9a3b548c_91379b91_2"
+# Both line items carry the product id, as two packages on one product do.
+LINE_ITEMS_BY_NAME = {"Campaign - prod_9a3b548c": 111, "Campaign - prod_9a3b548c #2": 222}
+
+
+def _manager(booked: dict[str, int]) -> GAMCreativesManager:
+    manager = GAMCreativesManager.__new__(GAMCreativesManager)
+    manager.dry_run = False
+    manager.adapter = None
+    manager._booked_line_item_ids = lambda package_ids: {p: booked[p] for p in package_ids if p in booked}
+    return manager
+
+
+def _attach(manager: GAMCreativesManager, gam_creative_id: int, package_ids: list[str]) -> list[dict]:
+    service = _LicaService()
+    asset = {"creative_id": "cr", "package_assignments": [{"package_id": p, "weight": 100} for p in package_ids]}
+    manager._associate_creative_with_line_items(gam_creative_id, asset, LINE_ITEMS_BY_NAME, service)
+    return service.created
+
+
+class TestUploadAttachesToThePackageLineItem:
+    BOOKED = {FIRST_PACKAGE: 111, SECOND_PACKAGE: 222}
+
+    def test_creative_for_the_second_package_goes_to_the_second_line_item(self):
+        created = _attach(_manager(self.BOOKED), 987, [SECOND_PACKAGE])
+
+        assert created == [{"creativeId": 987, "lineItemId": 222}]
+
+    def test_different_creatives_on_two_packages_of_one_product_stay_apart(self):
+        manager = _manager(self.BOOKED)
+
+        first = _attach(manager, 501, [FIRST_PACKAGE])
+        second = _attach(manager, 502, [SECOND_PACKAGE])
+
+        assert first == [{"creativeId": 501, "lineItemId": 111}]
+        assert second == [{"creativeId": 502, "lineItemId": 222}]
+
+    def test_creative_shared_by_both_packages_is_attached_to_both_line_items(self):
+        created = _attach(_manager(self.BOOKED), 987, [FIRST_PACKAGE, SECOND_PACKAGE])
+
+        assert created == [{"creativeId": 987, "lineItemId": 111}, {"creativeId": 987, "lineItemId": 222}]
+
+    def test_package_without_a_stored_line_item_is_matched_by_name(self):
+        created = _attach(_manager({}), 987, [FIRST_PACKAGE])
+
+        assert created == [{"creativeId": 987, "lineItemId": 111}]

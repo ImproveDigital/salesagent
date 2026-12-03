@@ -281,6 +281,28 @@ class MediaBuyRepository:
             )
         ).first()
 
+    def get_line_item_ids_for_packages(self, package_ids: list[str]) -> dict[str, str]:
+        """Ad server line item booked for each package, by package id, scoped to this tenant.
+
+        Packages with no stored ``platform_line_item_id`` are left out.
+        """
+        if not package_ids:
+            return {}
+        packages = self._session.scalars(
+            select(MediaPackage)
+            .join(MediaBuy, MediaPackage.media_buy_id == MediaBuy.media_buy_id)
+            .where(
+                MediaBuy.tenant_id == self._tenant_id,
+                MediaPackage.package_id.in_(package_ids),
+            )
+        ).all()
+        line_item_ids: dict[str, str] = {}
+        for package in packages:
+            line_item_id = (package.package_config or {}).get("platform_line_item_id")
+            if line_item_id:
+                line_item_ids[package.package_id] = str(line_item_id)
+        return line_item_ids
+
     def get_product_by_id(self, product_id: str) -> Product | None:
         """Get the product a package was booked against, scoped to this tenant."""
         return self._session.scalars(
