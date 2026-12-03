@@ -2815,6 +2815,7 @@ def _package_from_config(db_package: Any) -> Package:
         "creative_assignments",
         "format_ids_to_provide",
         "impressions",
+        "context",
     ):
         if field in config:
             kwargs[field] = config[field]
@@ -3673,6 +3674,7 @@ async def _create_media_buy_impl(
                         pacing=pkg.pacing,
                         impressions=getattr(pkg, "impressions", None),
                         ext=pkg.ext,
+                        context=pkg.context,
                         creative_assignments=pkg.creative_assignments,
                         format_ids_to_provide=pkg.format_ids,
                     )
@@ -3821,6 +3823,8 @@ async def _create_media_buy_impl(
                                     "creative_ids": _get_requested_creative_ids(req_pkg),
                                     "format_ids": req_pkg.format_ids,
                                     "canceled": getattr(pkg_obj, "canceled", False),
+                                    # Echoed unchanged on get_media_buys and on replays.
+                                    "context": req_pkg.context,
                                     "pricing_info": pricing_info_for_package,  # Store pricing info for UI display
                                     "impressions": getattr(
                                         req_pkg, "impressions", None
@@ -4182,6 +4186,7 @@ async def _create_media_buy_impl(
                 response_packages.append(
                     Package(
                         package_id=package_id,
+                        context=pkg.context,
                     )
                 )
 
@@ -4763,6 +4768,8 @@ async def _create_media_buy_impl(
                         "canceled": getattr(resp_package, "canceled", False),
                         "pricing_info": pricing_info_for_package,  # Store pricing info for UI display
                         "impressions": impressions,  # Store impressions for display
+                        # Echoed unchanged on get_media_buys and on replays.
+                        "context": request_pkg.context if request_pkg is not None else None,
                     }
                     if request_pkg is not None:
                         package_config.update(_package_flight_config(request_pkg, start_time, end_time))
@@ -5207,6 +5214,7 @@ async def _create_media_buy_impl(
                     pacing=package.pacing,
                     targeting_overlay=package.targeting_overlay,
                     impressions=getattr(package, "impressions", None),
+                    context=package.context,
                     creative_assignments=package.creative_assignments,
                     format_ids_to_provide=getattr(package, "format_ids", None),
                 )

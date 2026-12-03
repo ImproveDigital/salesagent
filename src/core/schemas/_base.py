@@ -2505,6 +2505,10 @@ class GetMediaBuysPackage(SalesAgentBaseModel):
     snapshot_unavailable_reason: SnapshotUnavailableReason | None = Field(
         default=None, description="Reason snapshot is unavailable (present when include_snapshot=true but no snapshot)"
     )
+    context: dict | None = Field(
+        default=None,
+        description="Package context echoed unchanged from the create_media_buy package request.",
+    )
     ext: dict | None = Field(
         default=None,
         description=(
@@ -2534,6 +2538,10 @@ class GetMediaBuysMediaBuy(SalesAgentBaseModel):
     confirmed_at: datetime = Field(
         default_factory=lambda: datetime.now(UTC),
         description="Timestamp when the seller committed to the media buy.",
+    )
+    context: dict | None = Field(
+        default=None,
+        description="Context echoed unchanged from the create_media_buy request.",
     )
     ext: dict | None = Field(
         default=None,

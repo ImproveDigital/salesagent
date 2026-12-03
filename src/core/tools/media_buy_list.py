@@ -218,6 +218,8 @@ def _get_media_buys_impl(
         response_packages = []
         buy_snapshots = snapshot_data.get(buy.media_buy_id, {})
 
+        request_package_contexts = _request_package_contexts(buy.raw_request)
+
         for pkg in packages:
             pkg_config = pkg.package_config or {}
             pkg_id = pkg.package_id
@@ -244,6 +246,7 @@ def _get_media_buys_impl(
                     creative_approvals=approvals if approvals else None,
                     snapshot=snapshot,
                     snapshot_unavailable_reason=snapshot_unavailable if include_snapshot else None,
+                    context=pkg_config.get("context") or request_package_contexts.get(pkg_id),
                     ext=build_package_ext(pkg_config),
                 )
             )
@@ -272,6 +275,7 @@ def _get_media_buys_impl(
                 updated_at=buy.updated_at,
                 revision=getattr(buy, "revision", 1) or 1,
                 confirmed_at=_confirmed_at_for_wire(buy.confirmed_at, buy.created_at),
+                context=(buy.raw_request or {}).get("context"),
                 ext=buy_ext,
             )
         )
@@ -280,6 +284,18 @@ def _get_media_buys_impl(
         media_buys=response_media_buys,
         context=req.context,
     )
+
+
+def _request_package_contexts(raw_request: dict | None) -> dict[str, dict]:
+    """Package contexts from the stored create request, by package id.
+
+    Covers buys whose package rows were written before the context was kept on them.
+    """
+    contexts: dict[str, dict] = {}
+    for package in (raw_request or {}).get("packages") or []:
+        if isinstance(package, dict) and package.get("package_id") and isinstance(package.get("context"), dict):
+            contexts[package["package_id"]] = package["context"]
+    return contexts
 
 
 _WEBHOOK_ACTIVITY_DEFAULT_LIMIT = 50
