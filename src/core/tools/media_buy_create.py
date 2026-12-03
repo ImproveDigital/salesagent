@@ -5158,8 +5158,11 @@ async def _create_media_buy_impl(
             require_creative_approval = manual_approval_required and "add_creative_assets" in manual_approval_operations
 
             for status in statuses:
+                # The buyer's creative id: adapters that report the ad server's
+                # id in creative_id keep the buyer's in asset_id.
+                buyer_creative_id = status.asset_id or status.creative_id
                 # Skip statuses without creative_id (shouldn't happen but defensive)
-                if status.creative_id:
+                if buyer_creative_id:
                     # Override status to pending_review if manual approval is required for creatives
                     if require_creative_approval:
                         final_status: str = "pending_review"
@@ -5168,8 +5171,8 @@ async def _create_media_buy_impl(
                         final_status = "approved" if status.status == "approved" else "pending_review"
                         detail = "Creative submitted to ad server"
 
-                    creative_statuses[status.creative_id] = CreativeApprovalStatus(
-                        creative_id=status.creative_id,
+                    creative_statuses[buyer_creative_id] = CreativeApprovalStatus(
+                        creative_id=buyer_creative_id,
                         status=cast(Any, final_status),
                         detail=detail,
                     )
