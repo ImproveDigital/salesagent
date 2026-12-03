@@ -795,6 +795,23 @@ def _own_package_flight(
     return start, end
 
 
+def _package_line_item_id(response: Any, index: int) -> str | None:
+    """The ad server line item booked for the package at ``index``, if the adapter reported one.
+
+    Adapters report it either on the response package or, like GAM, in a
+    ``_platform_line_item_ids`` mapping keyed by package id on the response.
+    """
+    packages = getattr(response, "packages", None) or []
+    if index >= len(packages):
+        return None
+    package = packages[index]
+    line_item_id = getattr(package, "platform_line_item_id", None)
+    if not line_item_id:
+        by_package = getattr(response, "_platform_line_item_ids", None) or {}
+        line_item_id = by_package.get(getattr(package, "package_id", None))
+    return str(line_item_id) if line_item_id else None
+
+
 def _package_flight_config(package: Any, buy_start: datetime, buy_end: datetime) -> dict[str, str]:
     """``package_config`` entries for a package's own flight (empty when it has none)."""
     start, end = _own_package_flight(package, buy_start, buy_end)
@@ -4951,10 +4968,7 @@ async def _create_media_buy_impl(
                             logger.error(error_msg)
                             raise ValueError(error_msg)
 
-                        # Get platform_line_item_id from response if available
-                        platform_line_item_id = None
-                        if response.packages and i < len(response.packages):
-                            platform_line_item_id = getattr(response.packages[i], "platform_line_item_id", None)
+                        platform_line_item_id = _package_line_item_id(response, i)
 
                         # Collect platform creative IDs for association
                         platform_creative_ids = []

@@ -1094,6 +1094,12 @@ class GoogleAdManager(AdServerAdapter):
                         results.append({"line_item_id": line_item_id, "creative_id": creative_id, "status": "success"})
                     except Exception as e:
                         error_msg = str(e)
+                        if "ALREADY_EXISTS" in error_msg:
+                            # The upload attached it to this line item already.
+                            results.append(
+                                {"line_item_id": line_item_id, "creative_id": creative_id, "status": "success"}
+                            )
+                            continue
                         self.log(
                             f"[red]✗ Failed to associate creative {creative_id} with line item {line_item_id}: {error_msg}[/red]"
                         )
