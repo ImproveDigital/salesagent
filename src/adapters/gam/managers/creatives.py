@@ -316,7 +316,11 @@ class GAMCreativesManager:
                     placement_targeting_map,
                 )
 
-                created_asset_statuses.append(AssetStatus(creative_id=asset["creative_id"], status="approved"))
+                # Report the GAM creative id: callers store it and attach the
+                # creative to further line items with it.
+                created_asset_statuses.append(
+                    AssetStatus(asset_id=asset["creative_id"], creative_id=str(gam_creative_id), status="approved")
+                )
 
             except Exception as e:
                 logger.error(f"Error creating creative {asset['creative_id']}: {str(e)}")
