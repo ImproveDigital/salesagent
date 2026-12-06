@@ -709,8 +709,35 @@ class GAMCreativesManager:
             "snippet": snippet,
         }
 
+        click_url = asset.get("click_url")
+        if click_url and asset.get("trackers_in_snippet"):
+            creative["snippet"] = self._tag_snippet_with_click_through(snippet, str(click_url), width, height)
+
         self._add_tracking_urls_to_creative(creative, asset)
         return creative
+
+    @staticmethod
+    def _tag_snippet_with_click_through(snippet: str, click_url: str, width: int, height: int) -> str:
+        """Send a click on a URL-served tag to the buyer's click-through URL.
+
+        The tag renders in a frame from the buyer's host, so a click inside it
+        never reaches GAM or the buyer's click URL. A transparent link over the
+        frame takes the click instead: GAM counts it through its click macro and
+        forwards it to the buyer's URL with that URL's macros filled.
+        """
+        from html import escape
+
+        from ..utils.macros import drop_unresolved_macro_params
+
+        # The click URL arrives with its macros already mapped to GAM's.
+        destination = escape(drop_unresolved_macro_params(click_url), quote=True)
+        return (
+            f'<div style="position:relative;width:{width}px;height:{height}px">'
+            f"{snippet}"
+            f'<a href="%%CLICK_URL_UNESC%%{destination}" target="_blank" rel="noopener" '
+            'style="position:absolute;top:0;left:0;width:100%;height:100%;z-index:1;display:block"></a>'
+            "</div>"
+        )
 
     def _create_native_creative(self, asset: dict[str, Any]) -> dict[str, Any]:
         """Create a native creative for GAM."""

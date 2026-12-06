@@ -1391,45 +1391,54 @@ class GAMOrdersManager:
             return False
 
     def pause_line_item(self, line_item_id: str) -> bool:
-        """Pause line item in GAM by setting status to PAUSED.
+        """Pause a line item in GAM.
 
         Args:
             line_item_id: GAM line item ID
 
         Returns:
-            True if pause successful, False otherwise
+            True if the line item is paused or has nothing left to pause, False otherwise
         """
-        return self._update_line_item_status(line_item_id, "PAUSED")
+        return self._perform_line_item_status_action(line_item_id, "PauseLineItems")
 
     def resume_line_item(self, line_item_id: str) -> bool:
-        """Resume line item in GAM by setting status to READY.
+        """Resume a paused line item in GAM.
 
         Args:
             line_item_id: GAM line item ID
 
         Returns:
-            True if resume successful, False otherwise
+            True if the line item serves again or has nothing left to resume, False otherwise
         """
-        return self._update_line_item_status(line_item_id, "READY")
+        return self._perform_line_item_status_action(line_item_id, "ResumeLineItems")
 
-    def _update_line_item_status(self, line_item_id: str, new_status: str) -> bool:
-        """Update line item status in GAM.
+    # Statuses in which the action has nothing to do. A line item that finished
+    # its flight cannot be paused or resumed and is not serving either way.
+    _LINE_ITEM_ACTION_NOOP_STATUSES: dict[str, frozenset[str]] = {
+        "PauseLineItems": frozenset({"PAUSED", "PAUSED_INVENTORY_RELEASED", "COMPLETED", "CANCELED"}),
+        "ResumeLineItems": frozenset({"READY", "DELIVERING", "DELIVERY_EXTENDED", "COMPLETED", "CANCELED"}),
+    }
+
+    def _perform_line_item_status_action(self, line_item_id: str, action: str) -> bool:
+        """Pause or resume a line item with a GAM line item action.
+
+        GAM ignores a ``status`` written through ``updateLineItems`` (the field
+        is read-only), so the change has to go through ``performLineItemAction``.
 
         Args:
             line_item_id: GAM line item ID
-            new_status: New status (READY, PAUSED, etc.)
+            action: ``PauseLineItems`` or ``ResumeLineItems``
 
         Returns:
-            True if update successful, False otherwise
+            True if GAM applied the action or the line item needed none, False otherwise
         """
         if self.dry_run:
-            logger.info(f"[DRY RUN] Would update line item {line_item_id} status to {new_status}")
+            logger.info(f"[DRY RUN] Would call: line_item_service.performLineItemAction({action}, {line_item_id})")
             return True
 
         try:
             line_item_service = self.client_manager.get_service("LineItemService")
 
-            # Get current line item
             statement_builder = ad_manager.StatementBuilder()
             statement_builder.Where("id = :lineItemId")
             statement_builder.WithBindVariable("lineItemId", int(line_item_id))
@@ -1442,23 +1451,22 @@ class GAMOrdersManager:
                 logger.error(f"Line item {line_item_id} not found in GAM")
                 return False
 
-            line_item = line_items[0]
-
-            # Update status
-            line_item["status"] = new_status
-
-            # Update the line item in GAM
-            updated_line_items = line_item_service.updateLineItems([line_item])
-
-            if updated_line_items:
-                logger.info(f"✓ Updated line item {line_item_id} status to {new_status}")
+            current_status = str(line_items[0]["status"])
+            if current_status in self._LINE_ITEM_ACTION_NOOP_STATUSES[action]:
+                logger.info(f"Line item {line_item_id} is {current_status}; {action} has nothing to change")
                 return True
-            else:
-                logger.error(f"Failed to update line item {line_item_id} status - GAM API returned no results")
-                return False
+
+            action_result = line_item_service.performLineItemAction({"xsi_type": action}, statement)
+            num_changes = action_result["numChanges"] if action_result and "numChanges" in action_result else 0
+
+            if num_changes > 0:
+                logger.info(f"✓ {action} applied to line item {line_item_id}")
+                return True
+            logger.error(f"{action} changed nothing on line item {line_item_id} (status {current_status})")
+            return False
 
         except Exception as e:
-            logger.error(f"Error updating line item {line_item_id} status: {e}")
+            logger.error(f"Error applying {action} to line item {line_item_id}: {e}")
             return False
 
     def get_advertisers(
