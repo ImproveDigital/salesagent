@@ -824,6 +824,11 @@ class GAMCreativesManager:
         # TODO: Implement proper click-through URL handling per AdCP spec
         # For now, use the asset URL as fallback if no explicit click_url is provided
         click_url = asset.get("clickthrough_url") or asset.get("landing_url") or asset.get("click_url") or url
+        if click_url:
+            # A macro GAM cannot fill would reach the buyer's click URL as literal ``{TOKEN}`` text.
+            from ..utils.macros import drop_unresolved_macro_params
+
+            click_url = drop_unresolved_macro_params(str(click_url))
 
         if asset_type == "image":
             # ImageRedirectCreative requires both image URL and click-through URL
