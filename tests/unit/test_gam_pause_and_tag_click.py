@@ -128,3 +128,29 @@ class TestTagClickReachesTheBuyerClickUrl:
     def test_buyer_written_snippet_is_left_as_sent(self):
         creative = self.manager._create_third_party_creative(_tag_asset(trackers_in_snippet=False))
         assert creative["snippet"] == _TAG_SNIPPET
+
+
+class TestImageClickUrlCarriesNoUnfilledMacro:
+    def setup_method(self):
+        self.manager = GAMCreativesManager(Mock(), "12345")
+
+    def _image_asset(self, click_url: str) -> dict:
+        return {
+            "creative_id": "c2",
+            "name": "Image",
+            "width": 300,
+            "height": 250,
+            "url": "https://buyer.example/banner.png",
+            "asset_type": "image",
+            "click_url": click_url,
+        }
+
+    def test_parameter_gam_cannot_fill_is_left_out_of_the_destination(self):
+        creative = self.manager._create_hosted_asset_creative(self._image_asset(_CLICK_URL))
+        assert creative["destinationUrl"] == (
+            "https://clicks.example/clk?cid=c1&cb=%%CACHEBUSTER%%&domain=%%SITE%%&gdpr=${GDPR}"
+        )
+
+    def test_destination_without_macros_is_kept_as_sent(self):
+        creative = self.manager._create_hosted_asset_creative(self._image_asset("https://buyer.example/landing?a=1"))
+        assert creative["destinationUrl"] == "https://buyer.example/landing?a=1"
