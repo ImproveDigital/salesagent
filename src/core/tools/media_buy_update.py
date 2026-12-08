@@ -175,6 +175,43 @@ def _validate_expected_revision(req: UpdateMediaBuyRequest, media_buy_obj: Any |
     return current_revision
 
 
+def _tolerates_stale_revision(
+    req: UpdateMediaBuyRequest, identity: ResolvedIdentity, media_buy: Any | None = None
+) -> bool:
+    """Whether a stale revision is let through: only a pause or resume on a sandbox account.
+
+    A pause or resume sets one flag and overwrites nothing the buyer has not
+    seen, and a sandbox buy carries no spend. Buyers that test against sandbox
+    accounts send the revision from their last read, which is behind as soon
+    as they have assigned a creative. Every other update, and every update on
+    a paying account, still gets CONFLICT.
+    """
+    if req.paused is None:
+        return False
+    changes_something_else = (
+        _is_explicit_cancel_request(req)
+        or req.start_time is not None
+        or req.end_time is not None
+        or getattr(req, "budget", None) is not None
+        or any(_package_update_mutates(pkg) for pkg in req.packages or [])
+        or bool(req.new_packages)
+    )
+    if changes_something_else:
+        return False
+    from src.core.sandbox import (
+        INTERCHANGE_SANDBOX_ZERO_RATE_CARD,
+        account_ref_from_request,
+        sandbox_mode_for_request,
+    )
+
+    # The buy's own account decides: the update transport does not resolve the
+    # request's account onto the identity, so the request alone never says sandbox.
+    account = getattr(media_buy, "account", None)
+    if account is not None and (account.sandbox is True or account.rate_card == INTERCHANGE_SANDBOX_ZERO_RATE_CARD):
+        return True
+    return sandbox_mode_for_request(identity=identity, account_ref=account_ref_from_request(req)).active
+
+
 def _increment_revision_for_response(
     media_buys: MediaBuyRepository,
     media_buy_id: str | None,
@@ -829,7 +866,16 @@ def _update_media_buy_impl(
             if mutation_requested
             else uow.media_buys.get_by_id(media_buy_id_to_use)
         )
-        current_revision = _validate_expected_revision(req, current_media_buy)
+        try:
+            current_revision = _validate_expected_revision(req, current_media_buy)
+        except AdCPConflictError:
+            if not _tolerates_stale_revision(req, identity, current_media_buy):
+                raise
+            current_revision = _safe_media_buy_revision(current_media_buy)
+            logger.info(
+                f"[update_media_buy] Applying pause/resume on sandbox buy {media_buy_id_to_use} "
+                f"despite stale revision {req.revision} (current {current_revision})"
+            )
 
         # Pre-flight: every referenced package_id must exist on this media
         # buy. Run before the manual-approval gate, workflow-step writes,
