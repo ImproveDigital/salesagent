@@ -950,6 +950,24 @@ class GoogleAdManager(AdServerAdapter):
 
         return response
 
+    def cancel_media_buy(self, media_buy_id: str) -> bool:
+        """Stop the GAM order of a canceled media buy from delivering."""
+        from src.core.database.database_session import get_db_session
+        from src.core.database.repositories.media_buy import MediaBuyRepository
+
+        assert self.tenant_id is not None, "tenant_id required for DB operations"
+
+        with get_db_session() as session:
+            packages = MediaBuyRepository(session, self.tenant_id).get_packages(media_buy_id)
+            line_item_ids = [
+                str(line_item_id)
+                for pkg in packages
+                if (line_item_id := (pkg.package_config or {}).get("platform_line_item_id"))
+            ]
+
+        self.log(f"[GAM] Stopping delivery of canceled order {media_buy_id} (line items {line_item_ids})")
+        return self.orders_manager.stop_order_delivery(media_buy_id, line_item_ids)
+
     def archive_order(self, order_id: str) -> bool:
         """Archive a GAM order for cleanup purposes (delegated to orders manager)."""
         if not self.advertiser_id or not self.trafficker_id:

@@ -1213,6 +1213,22 @@ def _update_media_buy_impl(
                 )
                 raise AdCPNotCancellableError(error_msg)
 
+            # The ad server keeps serving until told to stop; a buy that still
+            # delivers must not be reported as canceled.
+            if not adapter.cancel_media_buy(req.media_buy_id):
+                error_msg = f"Could not stop delivery of media buy {req.media_buy_id} in the ad server"
+                cancel_error = UpdateMediaBuyError(
+                    errors=[Error(code="cancel_not_applied", message=error_msg)],
+                    context=req.context,
+                )
+                ctx_manager.update_workflow_step(
+                    step.step_id,
+                    status="failed",
+                    response_data=serialize_for_workflow_step(cancel_error),
+                    error_message=error_msg,
+                )
+                return cancel_error
+
             # MediaBuy ORM has no cancellation_reason column today —
             # echoing the reason back on the response (via the SDK's
             # response context) is the spec-compliant minimum. Persisting

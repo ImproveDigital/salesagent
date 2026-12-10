@@ -918,6 +918,17 @@ class AdServerAdapter(ABC):
                 self.log(f"  {perf.package_id}: index={perf.performance_index:.2f}")
         return True
 
+    def cancel_media_buy(self, media_buy_id: str) -> bool:
+        """Stop the ad server delivering a canceled media buy.
+
+        Default: nothing to stop. Adapters whose ad server keeps serving until
+        told otherwise (e.g. Google Ad Manager) override this.
+
+        Returns:
+            True if the buy can no longer deliver, False if it still can
+        """
+        return True
+
     @abstractmethod
     def update_media_buy(
         self,
