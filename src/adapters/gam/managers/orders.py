@@ -1419,6 +1419,26 @@ class GAMOrdersManager:
         "ResumeLineItems": frozenset({"READY", "DELIVERING", "DELIVERY_EXTENDED", "COMPLETED", "CANCELED"}),
     }
 
+    def stop_order_delivery(self, order_id: str, line_item_ids: list[str]) -> bool:
+        """Stop a canceled order from delivering.
+
+        Every line item is paused. A line item that cannot be paused (its order
+        is not approved yet, so it would start serving on approval) is stopped
+        by archiving the whole order instead.
+
+        Returns:
+            True if nothing on the order can deliver any more, False otherwise
+        """
+        if not str(order_id).isdigit():
+            # A buy still waiting for approval has no GAM order to stop.
+            logger.info(f"Media buy {order_id} has no GAM order yet; nothing to stop")
+            return True
+
+        paused = [self.pause_line_item(line_item_id) for line_item_id in line_item_ids]
+        if paused and all(paused):
+            return True
+        return self.archive_order(order_id)
+
     def _perform_line_item_status_action(self, line_item_id: str, action: str) -> bool:
         """Pause or resume a line item with a GAM line item action.
 
