@@ -132,6 +132,15 @@ class TestHtml5BundleClickInGam:
         index = _files(creative["html5Asset"]["assetByteArray"])["index.html"].decode()
         assert 'var clickTag = "https://ping.example.com/clk?cid=c1";' in index
 
+    def test_macros_already_mapped_to_gam_are_left_out_too(self, monkeypatch):
+        """The click URL reaches the adapter with its macros already in GAM's form."""
+        click_url = "https://ping.example.com/clk?cid=c1&cb=%%CACHEBUSTER%%&rurl=https%3A%2F%2Fbuyer.example%2F"
+
+        creative = self._creative(monkeypatch, CERTIFICATION_INDEX, click_url)
+
+        index = _files(creative["html5Asset"]["assetByteArray"])["index.html"].decode()
+        assert 'var clickTag = "https://ping.example.com/clk?cid=c1&rurl=https%3A%2F%2Fbuyer.example%2F";' in index
+
     def test_bundle_without_a_click_tag_keeps_the_click_tracker(self, monkeypatch):
         creative = self._creative(monkeypatch, "<html><body>ad</body></html>")
 

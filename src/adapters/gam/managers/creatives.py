@@ -80,7 +80,23 @@ def fetch_html5_bundle(url: str) -> bytes:
 _CLICK_TAG_ASSIGNMENT = re.compile(r"""\b(clickTag|clickTAG)(\s*=\s*)(["'])[^"'\r\n]*\3""")
 _CLICK_TAG_FILE_SUFFIXES = (".html", ".htm", ".js")
 _MAX_UNPACKED_BUNDLE_BYTES = 50 * 1024 * 1024
+# A query parameter whose whole value is a macro, in the buyer's form or GAM's.
+_MACRO_VALUED_PARAM = re.compile(r"^(\{[A-Z0-9_]+\}|%%[A-Z0-9_]+%%)$")
 _UNSAFE_IN_SCRIPT_STRING = {'"': "%22", "'": "%27", "<": "%3C", ">": "%3E", "\\": "%5C"}
+
+
+def _without_macro_params(url: str) -> str:
+    """Drop query parameters whose value is a macro.
+
+    GAM fills no macros inside an uploaded file, so the macro would reach the
+    buyer as literal text.
+    """
+    base, separator, query = url.partition("?")
+    if not separator:
+        return url
+    query, hash_mark, fragment = query.partition("#")
+    kept = [part for part in query.split("&") if not _MACRO_VALUED_PARAM.match(part.partition("=")[2])]
+    return base + ("?" + "&".join(kept) if kept else "") + hash_mark + fragment
 
 
 def point_click_tag_at(bundle: bytes, click_url: str) -> tuple[bytes, bool]:
@@ -845,8 +861,7 @@ class GAMCreativesManager:
         click_url = asset.get("click_url")
         click_tag_set = False
         if click_url and bundle:
-            # GAM fills no macros inside an uploaded file, so every macro parameter is left out.
-            bundle, click_tag_set = point_click_tag_at(bundle, drop_unresolved_macro_params(str(click_url)))
+            bundle, click_tag_set = point_click_tag_at(bundle, _without_macro_params(str(click_url)))
         creative: dict[str, Any] = {
             "xsi_type": "Html5Creative",
             "name": asset.get("name", f"AdCP HTML5 Creative {creative_id}"),
