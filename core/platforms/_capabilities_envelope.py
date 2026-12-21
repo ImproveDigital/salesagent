@@ -32,10 +32,18 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 from adcp.decisioning import DecisioningCapabilities
-from adcp.decisioning.capabilities import Identity, Portfolio, WebhookSigning
+from adcp.decisioning.capabilities import (
+    Execution,
+    GeoMetros,
+    GeoPostalAreas,
+    Identity,
+    Portfolio,
+    Targeting,
+    WebhookSigning,
+)
 from adcp.server.tenant_router import current_tenant
 
 from src.core.embedded_runtime import publisher_owns_compose_products
@@ -113,6 +121,83 @@ def _brand_json_url_for_tenant_id(tenant_id: str | None) -> str | None:
         return None
 
 
+def _adapter_type_for_tenant_id(tenant_id: str | None) -> str | None:
+    """Which ad server the tenant runs on (``google_ad_manager``, ``improvedigital``, ...)."""
+    if not tenant_id:
+        return None
+    from src.core.database.repositories.uow import TenantConfigUoW
+
+    try:
+        with TenantConfigUoW(tenant_id) as uow:
+            assert uow.tenant_config is not None
+            adapter_config = uow.tenant_config.get_adapter_config()
+            if adapter_config is not None and adapter_config.adapter_type:
+                return str(adapter_config.adapter_type)
+            tenant = uow.tenant_config.get_tenant()
+            return str(tenant.ad_server) if tenant is not None and tenant.ad_server else None
+    except Exception:
+        logger.warning("adapter lookup failed for tenant %r; omitting execution targeting", tenant_id, exc_info=True)
+        return None
+
+
+def _product_countries_for_tenant_id(tenant_id: str | None) -> list[list[str] | None]:
+    """The country restriction of each of the tenant's products (``None`` = sold everywhere)."""
+    if not tenant_id:
+        return []
+    from src.core.database.repositories.uow import ProductUoW
+
+    try:
+        with ProductUoW(tenant_id) as uow:
+            assert uow.products is not None
+            return [product.countries for product in uow.products.list_all()]
+    except Exception:
+        logger.warning("product lookup failed for tenant %r; omitting primary_countries", tenant_id, exc_info=True)
+        return []
+
+
+def _execution_targeting(adapter_type: str | None) -> Targeting | None:
+    """``media_buy.execution.targeting``: the geo targeting the tenant's ad server applies.
+
+    Taken from the adapter's own ``get_targeting_capabilities()``, the same
+    declaration ``create_media_buy`` validates a targeting overlay against.
+    """
+    from src.adapters import ADAPTER_REGISTRY
+    from src.adapters.base import AdServerAdapter
+
+    adapter_class = ADAPTER_REGISTRY.get((adapter_type or "").lower())
+    if adapter_class is None:
+        return None
+    # The declaration is static per adapter; skip __init__ so discovery needs
+    # no ad server credentials or connection.
+    adapter = cast(AdServerAdapter, object.__new__(cast(type, adapter_class)))
+    capabilities = adapter.get_targeting_capabilities()
+    metros = {name: True for name in capabilities._METRO_FIELDS if getattr(capabilities, name)}
+    postal_areas = {name: True for name in capabilities._POSTAL_FIELDS if getattr(capabilities, name)}
+    return Targeting(
+        geo_countries=capabilities.geo_countries,
+        geo_regions=capabilities.geo_regions,
+        geo_metros=GeoMetros(**metros) if metros else None,
+        geo_postal_areas=GeoPostalAreas(**postal_areas) if postal_areas else None,
+    )
+
+
+def _primary_countries(product_countries: list[list[str] | None]) -> list[str]:
+    """``media_buy.portfolio.primary_countries``: where the tenant's products are sold.
+
+    The field is an exhaustive allowlist (buyers may skip the agent for any
+    other country), so it is only known when every product names its countries.
+    """
+    countries: set[str] = set()
+    for restriction in product_countries:
+        if not restriction:
+            return []
+        for country in restriction:
+            if not (isinstance(country, str) and len(country) == 2 and country.isascii() and country.isalpha()):
+                return []
+            countries.add(country.upper())
+    return sorted(countries)
+
+
 def _publisher_domains_for_current_tenant() -> list[str]:
     """Backward-compatible helper for tests and contextvar-only callers."""
     return _publisher_domains_for_tenant_id(_tenant_id_from_context())
@@ -140,12 +225,22 @@ def capabilities_for_request(
         media_buy_updates: dict[str, Any] = {}
 
         if domains:
-            portfolio = (
-                existing_portfolio.model_copy(update={"publisher_domains": domains})
-                if existing_portfolio is not None
-                else Portfolio(publisher_domains=domains)
+            portfolio_fields: dict[str, Any] = (
+                existing_portfolio.model_dump(exclude_none=True) if existing_portfolio is not None else {}
             )
+            portfolio_fields["publisher_domains"] = domains
+            if primary_countries := _primary_countries(_product_countries_for_tenant_id(tenant_id)):
+                portfolio_fields["primary_countries"] = primary_countries
+            portfolio = Portfolio.model_validate(portfolio_fields)
             media_buy_updates["portfolio"] = portfolio
+
+        if targeting := _execution_targeting(_adapter_type_for_tenant_id(tenant_id)):
+            existing_execution = base_capabilities.media_buy.execution
+            media_buy_updates["execution"] = (
+                existing_execution.model_copy(update={"targeting": targeting})
+                if existing_execution is not None
+                else Execution(targeting=targeting)
+            )
 
         if base_capabilities.media_buy.supports_proposals != supports_proposals:
             media_buy_updates["supports_proposals"] = supports_proposals
