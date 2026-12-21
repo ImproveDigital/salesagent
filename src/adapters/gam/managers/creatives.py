@@ -74,6 +74,57 @@ def fetch_html5_bundle(url: str) -> bytes:
     return bytes(content)
 
 
+# An HTML5 bundle names its click-through in a ``clickTag`` variable. Only
+# markup and script files are searched, and only while the unpacked bundle
+# stays under this size.
+_CLICK_TAG_ASSIGNMENT = re.compile(r"""\b(clickTag|clickTAG)(\s*=\s*)(["'])[^"'\r\n]*\3""")
+_CLICK_TAG_FILE_SUFFIXES = (".html", ".htm", ".js")
+_MAX_UNPACKED_BUNDLE_BYTES = 50 * 1024 * 1024
+_UNSAFE_IN_SCRIPT_STRING = {'"': "%22", "'": "%27", "<": "%3C", ">": "%3E", "\\": "%5C"}
+
+
+def point_click_tag_at(bundle: bytes, click_url: str) -> tuple[bytes, bool]:
+    """Make an HTML5 bundle's ``clickTag`` open ``click_url``.
+
+    GAM has no destination field on ``Html5Creative``: a click opens whatever
+    the bundle's click tag holds. Returns the bundle and whether a click tag
+    was found; a bundle without one is returned unchanged.
+    """
+    import io
+    import zipfile
+
+    destination = "".join(_UNSAFE_IN_SCRIPT_STRING.get(char, char) for char in click_url)
+
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        entries = archive.infolist()
+        if sum(entry.file_size for entry in entries) > _MAX_UNPACKED_BUNDLE_BYTES:
+            return bundle, False
+        contents = {entry.filename: archive.read(entry) for entry in entries}
+
+    replaced = False
+    for entry in entries:
+        if not entry.filename.lower().endswith(_CLICK_TAG_FILE_SUFFIXES):
+            continue
+        try:
+            text = contents[entry.filename].decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        rewritten, count = _CLICK_TAG_ASSIGNMENT.subn(
+            lambda match: f"{match.group(1)}{match.group(2)}{match.group(3)}{destination}{match.group(3)}", text
+        )
+        if count:
+            contents[entry.filename] = rewritten.encode("utf-8")
+            replaced = True
+    if not replaced:
+        return bundle, False
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as rebuilt:
+        for entry in entries:
+            rebuilt.writestr(entry, contents[entry.filename], compress_type=entry.compress_type)
+    return buffer.getvalue(), True
+
+
 def _loggable_creative(creative: dict[str, Any]) -> dict[str, Any]:
     """A creative payload safe to log: uploaded file bytes are replaced by their size."""
     asset = creative.get("html5Asset")
@@ -782,13 +833,20 @@ class GAMCreativesManager:
         """Create a GAM ``Html5Creative`` from a zip bundle the buyer hosts.
 
         GAM serves the bundle itself, so the zip is uploaded with the creative.
-        The buyer's click URL is pinged as a click tracker: the bundle decides
-        where a click navigates, GAM has no destination field on this type.
+        GAM has no destination field on this type: the bundle's ``clickTag``
+        decides where a click navigates, so the buyer's click URL is written
+        into it. A bundle without a click tag gets the click URL as a click
+        tracker instead.
         """
         from ..utils.macros import drop_unresolved_macro_params, substitute_macros
 
         creative_id = str(asset.get("creative_id", "unknown"))
         bundle = b"" if self.dry_run else fetch_html5_bundle(bundle_url)
+        click_url = asset.get("click_url")
+        click_tag_set = False
+        if click_url and bundle:
+            # GAM fills no macros inside an uploaded file, so every macro parameter is left out.
+            bundle, click_tag_set = point_click_tag_at(bundle, drop_unresolved_macro_params(str(click_url)))
         creative: dict[str, Any] = {
             "xsi_type": "Html5Creative",
             "name": asset.get("name", f"AdCP HTML5 Creative {creative_id}"),
@@ -801,8 +859,7 @@ class GAMCreativesManager:
                 "assetByteArray": bundle,
             },
         }
-        click_url = asset.get("click_url")
-        if click_url:
+        if click_url and not click_tag_set:
             creative["thirdPartyClickTrackingUrl"] = drop_unresolved_macro_params(substitute_macros(str(click_url)))
 
         self._add_tracking_urls_to_creative(creative, asset)
