@@ -1069,6 +1069,11 @@ def _serve_kwargs(
         # path also covers signing for non-embedded tenants). Auto-emit on
         # the SDK side would double-fire.
         "auto_emit_completion_webhooks": False,
+        # Same ownership for task webhooks. adcp 8 refuses to answer
+        # ``get_adcp_capabilities`` for a tenant that advertises
+        # ``webhook_signing_managed_externally`` (any tenant with an active
+        # signing key) while the SDK's own task-webhook emitter is on.
+        "auto_emit_task_webhooks": False,
         # Bearer-token auth wraps both MCP and A2A legs.
         # ``Authorization: Bearer <token>`` is the spec-canonical carrier
         # on both legs. ``x-adcp-auth: <raw>`` is an additive alias on
@@ -1177,6 +1182,7 @@ def build_app():
     router = kwargs.pop("router")
     asgi_middleware = kwargs.pop("asgi_middleware")
     auto_emit = kwargs.pop("auto_emit_completion_webhooks")
+    auto_emit_task = kwargs.pop("auto_emit_task_webhooks")
     # ``public_url`` is a production-shaping concern (writes the canonical
     # A2A base URL into the agent-card response); tests neither read nor
     # assert on it, so drop it from the in-process app.
@@ -1190,7 +1196,7 @@ def build_app():
         # (externally managed). adcp 8 requires the SDK emitter to be off so
         # it cannot race the adopter-owned delivery; no SDK WebhookSender is
         # wired, so this changes nothing about what is actually sent.
-        auto_emit_task_webhooks=False,
+        auto_emit_task_webhooks=auto_emit_task,
     )
 
     app = _build_mcp_and_a2a_app(
