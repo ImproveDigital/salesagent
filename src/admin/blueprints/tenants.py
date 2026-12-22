@@ -702,7 +702,7 @@ def generate_webhook_signing_key(tenant_id):
     from adcp.signing.keygen import generate_signing_keypair
 
     from src.core.database.repositories import TenantSigningCredentialRepository
-    from src.services.webhook_signing import _resolve_signing_keys_dir
+    from src.services.webhook_signing import _resolve_signing_keys_dir, encrypt_private_key_pem
 
     if _embedded_signing_blocked(tenant_id):
         return "Signing keys are not available on embedded tenants.", 403
@@ -754,6 +754,9 @@ def generate_webhook_signing_key(tenant_id):
                 backend_ref=str(pem_path),
                 public_jwk=jwk,
                 key_id=kid,
+                # The file above is lost on the next deploy and is not
+                # shared between instances; signing reads this copy.
+                private_key_encrypted=encrypt_private_key_pem(pem_bytes),
             )
             db_session.commit()
 

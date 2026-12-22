@@ -3097,6 +3097,11 @@ class TenantSigningCredential(Base):
     backend: Mapped[str] = mapped_column(String(32), nullable=False)
     # KMS key resource name OR file path; format depends on backend.
     backend_ref: Mapped[str] = mapped_column(String(1024), nullable=False)
+    # local_pem only: the private key PEM, encrypted with ENCRYPTION_KEY. The
+    # file at backend_ref does not survive a container replacement and is not
+    # shared between instances; this copy is what signing reads. NULL on rows
+    # created before the column existed (those still need their file).
+    private_key_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     public_jwk: Mapped[dict] = mapped_column(JSONType, nullable=False)
     key_id: Mapped[str] = mapped_column(String(256), primary_key=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

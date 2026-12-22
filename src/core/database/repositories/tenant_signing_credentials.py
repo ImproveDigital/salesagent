@@ -88,6 +88,7 @@ class TenantSigningCredentialRepository:
         backend_ref: str,
         public_jwk: dict,
         key_id: str,
+        private_key_encrypted: str | None = None,
     ) -> TenantSigningCredential:
         if backend not in VALID_BACKENDS:
             raise ValueError(f"backend must be one of {VALID_BACKENDS}; got {backend!r}")
@@ -98,6 +99,7 @@ class TenantSigningCredentialRepository:
             backend_ref=backend_ref,
             public_jwk=public_jwk,
             key_id=key_id,
+            private_key_encrypted=private_key_encrypted,
             is_active=True,
         )
         self._session.add(row)

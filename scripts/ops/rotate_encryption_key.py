@@ -38,6 +38,8 @@ SECRET_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("adapter_config", "tenant_id", "gam_service_account_json"),
     ("creative_agents", "id", "auth_credentials"),
     ("signals_agents", "id", "auth_credentials"),
+    # Composite primary key, so the row is addressed by an expression.
+    ("tenant_signing_credentials", "tenant_id || '/' || purpose || '/' || key_id", "private_key_encrypted"),
 )
 
 # (table, primary key column, JSON column) whose string leaves may be ciphertext.

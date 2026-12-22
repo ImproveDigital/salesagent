@@ -254,6 +254,59 @@ def load_active_signing_credential(*, tenant_id: str | None, signing_mode: str) 
     return snapshot
 
 
+def encrypt_private_key_pem(pem_bytes: bytes) -> str:
+    """Encrypt a private key PEM for ``TenantSigningCredential.private_key_encrypted``."""
+    from src.core.utils.encryption import encrypt_api_key
+
+    return encrypt_api_key(pem_bytes.decode("ascii"))
+
+
+def _private_key_pem(row: Any) -> tuple[bytes, str]:
+    """Return the row's private key PEM and where it came from (for error messages).
+
+    The encrypted copy on the row wins: the file at ``backend_ref`` is lost
+    when the container is replaced and exists on one instance only. Rows
+    created before the column existed fall back to the file.
+    """
+    encrypted = row.private_key_encrypted
+    if isinstance(encrypted, str) and encrypted:
+        from src.core.utils.encryption import decrypt_api_key
+
+        try:
+            return decrypt_api_key(encrypted).encode("ascii"), "the credential row"
+        except ValueError as exc:
+            raise SigningConfigurationError(
+                f"stored private key for kid {row.key_id!r} cannot be decrypted with the current ENCRYPTION_KEY"
+            ) from exc
+    return _read_pem_file(row.backend_ref)
+
+
+def _read_pem_file(backend_ref: str) -> tuple[bytes, str]:
+    # Path-traversal guard: a hostile or buggy admin-write path
+    # could set ``backend_ref="/etc/shadow"``. We can't read that
+    # (different file owner) but the cryptography library's parse
+    # error message may echo the first bytes back through our log,
+    # creating a thin info-leak channel. Constrain backend_ref to
+    # a configured directory and reject anything that escapes it.
+    keys_dir = _resolve_signing_keys_dir()
+    try:
+        pem_path = Path(backend_ref).resolve()
+    except (OSError, RuntimeError) as exc:
+        # ``resolve()`` raises on symlink loops; ``OSError`` on some
+        # platforms when the path can't be canonicalized. Either is
+        # fatal for the same reason — we can't prove containment.
+        raise SigningConfigurationError(f"failed to canonicalize backend_ref {backend_ref!r}: {exc}") from exc
+    if not pem_path.is_relative_to(keys_dir):
+        raise SigningConfigurationError(
+            f"backend_ref {backend_ref!r} resolves outside the signing-keys "
+            f"directory {keys_dir!r}; reject to prevent path traversal"
+        )
+    try:
+        return pem_path.read_bytes(), str(pem_path)
+    except OSError as exc:
+        raise SigningConfigurationError(f"failed to read PEM at {pem_path}: {exc}") from exc
+
+
 def _load_active_signing_credential_uncached(*, tenant_id: str, signing_mode: str) -> LoadedSigningCredential:
     """Uncached read path — exposed only for testability and the cache wrapper."""
     from src.core.database.database_session import get_db_session
@@ -272,36 +325,14 @@ def _load_active_signing_credential_uncached(*, tenant_id: str, signing_mode: st
                 f"backend={row.backend!r} cannot sign synchronously; "
                 f"only local_pem is supported by WebhookDeliveryService today"
             )
-        # Path-traversal guard: a hostile or buggy admin-write path
-        # could set ``backend_ref="/etc/shadow"``. We can't read that
-        # (different file owner) but the cryptography library's parse
-        # error message may echo the first bytes back through our log,
-        # creating a thin info-leak channel. Constrain backend_ref to
-        # a configured directory and reject anything that escapes it.
-        keys_dir = _resolve_signing_keys_dir()
-        try:
-            pem_path = Path(row.backend_ref).resolve()
-        except (OSError, RuntimeError) as exc:
-            # ``resolve()`` raises on symlink loops; ``OSError`` on some
-            # platforms when the path can't be canonicalized. Either is
-            # fatal for the same reason — we can't prove containment.
-            raise SigningConfigurationError(f"failed to canonicalize backend_ref {row.backend_ref!r}: {exc}") from exc
-        if not pem_path.is_relative_to(keys_dir):
-            raise SigningConfigurationError(
-                f"backend_ref {row.backend_ref!r} resolves outside the signing-keys "
-                f"directory {keys_dir!r}; reject to prevent path traversal"
-            )
-        try:
-            pem_bytes = pem_path.read_bytes()
-        except OSError as exc:
-            raise SigningConfigurationError(f"failed to read PEM at {pem_path}: {exc}") from exc
+        pem_bytes, pem_source = _private_key_pem(row)
         # Read alg + key_id INSIDE the session — once we exit, the row
         # is detached and any further attribute access is fragile.
         alg = alg_for_public_jwk(row.public_jwk)
         try:
             private_key = load_private_key_pem(pem_bytes)
         except (TypeError, ValueError) as exc:
-            raise SigningConfigurationError(f"failed to load PEM at {pem_path}: {exc}") from exc
+            raise SigningConfigurationError(f"failed to load PEM from {pem_source}: {exc}") from exc
         _validate_private_key_matches_row(private_key, alg=alg, public_jwk=row.public_jwk, key_id=row.key_id)
         return LoadedSigningCredential(key_id=row.key_id, alg=alg, pem_bytes=pem_bytes)
 
