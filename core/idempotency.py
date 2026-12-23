@@ -41,6 +41,27 @@ from adcp.server.idempotency import IdempotencyStore, MemoryBackend, PgBackend
 logger = logging.getLogger(__name__)
 
 
+def _echo_current_context(replay: dict[str, Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    """Make a replayed response echo the context of the request being answered.
+
+    ``context`` is excluded from the idempotency payload hash, so a retry may
+    carry a different one than the attempt whose response was cached. The
+    cached response holds the first attempt's context; AdCP requires the
+    seller to echo each request's context unchanged. ``replay`` is the
+    store's per-call copy, so it is safe to change in place.
+    """
+    from adcp.server.idempotency.store import _resolve_call_args
+
+    _, request, _ = _resolve_call_args(args, kwargs)
+    context = request.get("context") if isinstance(request, dict) else getattr(request, "context", None)
+    if context is None:
+        replay.pop("context", None)
+        return
+    replay["context"] = (
+        context.model_dump(mode="json", exclude_none=True) if hasattr(context, "model_dump") else context
+    )
+
+
 def translate_idempotency_conflict[F: Callable[..., Awaitable[Any]]](handler: F) -> F:
     """Decorator: translate framework :class:`IdempotencyConflictError` to a
     wire-shaped :class:`AdcpError` with code ``IDEMPOTENCY_CONFLICT`` and
@@ -81,7 +102,10 @@ def translate_idempotency_conflict[F: Callable[..., Awaitable[Any]]](handler: F)
     @functools.wraps(handler)
     async def _wrapper(*args: Any, **kwargs: Any) -> Any:
         try:
-            return await handler(*args, **kwargs)
+            response = await handler(*args, **kwargs)
+            if isinstance(response, dict) and response.get("replayed") is True:
+                _echo_current_context(response, args, kwargs)
+            return response
         except IdempotencyConflictError as exc:
             # AdCP L1/security idempotency rule: the IDEMPOTENCY_CONFLICT body
             # MUST NOT include a ``field`` json-pointer (even a generic one)
