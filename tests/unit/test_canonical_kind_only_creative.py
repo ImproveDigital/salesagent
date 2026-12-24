@@ -159,3 +159,5 @@ class TestHandlerDispatchKindOnly:
         forwarded = impl_mock.call_args.kwargs["creatives"][0]
         assert forwarded["format_id"] == _ref("display_image", 728, 90)
         assert "format_kind" not in forwarded
+        # The seller's formats are looked up for the tenant the request was routed to.
+        assert product_formats.call_args.args[0] == "demo-tenant"

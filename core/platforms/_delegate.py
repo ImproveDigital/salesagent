@@ -26,7 +26,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from adcp.decisioning import AdcpError, RequestContext
@@ -247,7 +247,20 @@ def _coerce_to_request_model(req: Any, model_cls: type[BaseModel]) -> Any:
     return model_cls.model_validate(req)
 
 
-def _legacy_request_body(tool_name: str, req: Any, *, exclude_unset: bool = False) -> dict[str, Any]:
+def _routed_tenant_id(ctx: Any) -> str | None:
+    """The tenant the framework routed this request to, without resolving a full identity.
+
+    Request translation runs before ``_build_identity`` so that a malformed
+    body is reported as the buyer's error, not as an auth failure.
+    """
+    metadata = getattr(getattr(ctx, "account", None), "metadata", None)
+    tenant_id = metadata.get("tenant_id") if isinstance(metadata, Mapping) else None
+    return tenant_id if isinstance(tenant_id, str) and tenant_id else None
+
+
+def _legacy_request_body(
+    tool_name: str, req: Any, *, exclude_unset: bool = False, tenant_id: str | None = None
+) -> dict[str, Any]:
     """Dump ``req`` and translate adcp 7 canonical creative identity back to the
     legacy ``format_id`` / ``format_ids`` shape the impl-local request models use.
 
@@ -269,7 +282,7 @@ def _legacy_request_body(tool_name: str, req: Any, *, exclude_unset: bool = Fals
             body["filters"] = {**body["filters"], "format_options": list(options)}
     else:
         body = dict(req)
-    return legacy_request_payload(tool_name, body)
+    return legacy_request_payload(tool_name, body, tenant_id=tenant_id)
 
 
 def _request_payload(req: Any) -> dict[str, Any]:
@@ -682,7 +695,9 @@ async def _delegate_create_media_buy(req: Any, ctx: RequestContext[Any]) -> dict
     project to the correct wire ``code`` instead of leaking through as
     generic ``INTERNAL_ERROR``.
     """
-    req_model = _coerce_to_request_model(_legacy_request_body("create_media_buy", req), CreateMediaBuyRequest)
+    req_model = _coerce_to_request_model(
+        _legacy_request_body("create_media_buy", req, tenant_id=_routed_tenant_id(ctx)), CreateMediaBuyRequest
+    )
     requested_adcp_version = _resolve_requested_version(req_model)
     identity = _enrich_resolved_account_identity(_build_identity(ctx), getattr(req_model, "account", None))
     pnc = req_model.push_notification_config
@@ -776,7 +791,9 @@ async def _delegate_update_media_buy(
         patch_dict = dict(patch)
     patch_dict["media_buy_id"] = media_buy_id
     requested_adcp_version = _resolve_requested_version(patch_dict)
-    req_model = _coerce_to_request_model(legacy_request_payload("update_media_buy", patch_dict), UpdateMediaBuyRequest)
+    req_model = _coerce_to_request_model(
+        legacy_request_payload("update_media_buy", patch_dict, tenant_id=_routed_tenant_id(ctx)), UpdateMediaBuyRequest
+    )
     response = await asyncio.to_thread(_update_media_buy_impl, req_model, identity)
     wire = _to_wire(response, requested_adcp_version=requested_adcp_version, tool_name="update_media_buy")
     return canonicalize_wire_response("update_media_buy", wire, tenant_id=identity.tenant_id)
@@ -797,7 +814,7 @@ async def _delegate_sync_creatives(req: Any, ctx: RequestContext[Any]) -> dict[s
     buyers can't tell missing-package from internal failure.
     """
     identity = _build_identity(ctx)
-    body = _legacy_request_body("sync_creatives", req, exclude_unset=True)
+    body = _legacy_request_body("sync_creatives", req, exclude_unset=True, tenant_id=_routed_tenant_id(ctx))
     # ``validation_mode`` arrives as a ``ValidationMode`` enum on the wire
     # path (the spec schema is an enum; pydantic preserves it through
     # ``model_dump(exclude_unset=True)``). Normalize to the underlying

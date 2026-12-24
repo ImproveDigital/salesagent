@@ -735,6 +735,9 @@ def legacy_creative_payload(
     option_ref = body.pop("format_option_ref", None)
     kind = body.pop("format_kind", None)
     body.pop("params", None)
+    # Not an AdCP field: some buyers restate the size here. It is read for
+    # routing (``_creative_size``) and must not reach the strict impl models.
+    body.pop("format_parameters", None)
     if option_ref is not None:
         body["format_id"] = _refs_from_option_refs(
             [option_ref], field=f"{field}.format_option_ref", tenant_id=tenant_id
