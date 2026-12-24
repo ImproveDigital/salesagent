@@ -312,6 +312,7 @@ def _build_sync_result(
     account_id: str | None = None,
     name: str | None = None,
     billing: str | None = None,
+    payment_terms: str | None = None,
     sandbox: bool | None = None,
     errors: list[Any] | None = None,
     setup: Any | None = None,
@@ -336,6 +337,7 @@ def _build_sync_result(
         status=wire_status(status),
         name=name,
         billing=billing,
+        payment_terms=payment_terms,
         sandbox=sandbox,
         errors=errors,
         setup=setup,
@@ -661,6 +663,7 @@ async def _sync_accounts_impl(
                             status=existing.status,
                             name=existing.name,
                             billing=existing.billing,
+                            payment_terms=changes.get("payment_terms", existing.payment_terms),
                             sandbox=existing.sandbox,
                         )
                     )
@@ -689,6 +692,7 @@ async def _sync_accounts_impl(
                         status=existing.status,
                         name=existing.name,
                         billing=existing.billing,
+                        payment_terms=existing.payment_terms,
                         sandbox=existing.sandbox,
                         notification_configs=_account_notification_configs_for_response(
                             uow.push_notifications,
@@ -741,6 +745,7 @@ async def _sync_accounts_impl(
                             status=initial_status,
                             name=account_name,
                             billing=billing_val,
+                            payment_terms=payment_terms_val,
                             sandbox=sandbox,
                             setup=setup,
                         )
@@ -783,6 +788,7 @@ async def _sync_accounts_impl(
                         status=initial_status,
                         name=account_name,
                         billing=billing_val,
+                        payment_terms=payment_terms_val,
                         sandbox=sandbox,
                         setup=setup,
                         notification_configs=_account_notification_configs_for_response(

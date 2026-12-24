@@ -109,6 +109,8 @@ class SyncResponseAccount(AdCPBaseModel):
     account_id: str | None = None
     name: str | None = None
     billing: str | None = None
+    # The terms agreed for the account (binding once it is active).
+    payment_terms: str | None = None
     sandbox: bool | None = None
     errors: list[Error] | None = None
     setup: Setup | None = None
