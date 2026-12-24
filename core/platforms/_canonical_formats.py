@@ -648,7 +648,82 @@ def _refs_from_option_refs(option_refs: Any, *, field: str, tenant_id: str | Non
     return refs
 
 
-def legacy_creative_payload(creative: Any, *, field: str = "creatives", tenant_id: str | None = None) -> Any:
+def _positive_int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _creative_size(creative: Mapping[str, Any]) -> tuple[int, int] | None:
+    """The pixel size a creative states: its format parameters, else its assets' one size."""
+    for key in ("format_parameters", "params"):
+        stated = creative.get(key)
+        if isinstance(stated, Mapping):
+            width, height = _positive_int(stated.get("width")), _positive_int(stated.get("height"))
+            if width and height:
+                return width, height
+    sizes: set[tuple[int, int]] = set()
+    assets = creative.get("assets")
+    for asset in assets.values() if isinstance(assets, Mapping) else ():
+        if isinstance(asset, Mapping):
+            width, height = _positive_int(asset.get("width")), _positive_int(asset.get("height"))
+            if width and height:
+                sizes.add((width, height))
+    return next(iter(sizes)) if len(sizes) == 1 else None
+
+
+def _tenant_format_refs(tenant_id: str | None, *, product_id: str | None = None) -> list[Any]:
+    """The named formats the tenant's products sell (only ``product_id``'s, when it is one of them)."""
+    if not tenant_id:
+        return []
+    from src.core.database.repositories.uow import ProductUoW
+
+    try:
+        with ProductUoW(tenant_id) as uow:
+            assert uow.products is not None
+            product = uow.products.get_by_id(product_id) if product_id else None
+            products = [product] if product is not None else uow.products.list_all()
+            return [ref for item in products for ref in item.effective_format_ids]
+    except Exception:
+        logger.warning("canonical-formats: product format lookup failed for tenant %r", tenant_id, exc_info=True)
+        return []
+
+
+def _ref_for_kind(
+    kind: Any, creative: Mapping[str, Any], *, tenant_id: str | None, product_id: str | None
+) -> dict[str, Any] | None:
+    """Route a creative that names only its ``format_kind`` to the one product format it can mean.
+
+    AdCP makes ``format_option_ref`` optional: it is required only when several
+    options share the creative's kind. The creative's size narrows those, so a
+    728x90 image on a product sold in two sizes is still unambiguous. Returns
+    ``None`` when no option, or more than one, remains.
+    """
+    kind_name = getattr(kind, "value", kind)
+    if not isinstance(kind_name, str) or not kind_name:
+        return None
+    size = _creative_size(creative)
+    matches: dict[str, LegacyFormatId] = {}
+    refs = _tenant_format_refs(tenant_id if tenant_id is not None else _current_tenant_id(), product_id=product_id)
+    for raw in refs:
+        declaration = declaration_for_legacy_ref(raw)
+        if declaration is None:
+            continue
+        option = _declaration_wire(declaration)
+        if option.get("format_kind") != kind_name:
+            continue
+        raw_params = option.get("params")
+        params: Mapping[str, Any] = raw_params if isinstance(raw_params, Mapping) else {}
+        option_size = (params.get("width"), params.get("height"))
+        if size is not None and None not in option_size and option_size != size:
+            continue
+        matches[str(option.get("format_option_id"))] = legacy_ref(raw)
+    if len(matches) != 1:
+        return None
+    return _ref_wire(next(iter(matches.values())))
+
+
+def legacy_creative_payload(
+    creative: Any, *, field: str = "creatives", tenant_id: str | None = None, product_id: str | None = None
+) -> Any:
     """Give a canonical creative its legacy ``format_id`` back."""
     if not isinstance(creative, Mapping):
         return creative
@@ -664,6 +739,10 @@ def legacy_creative_payload(creative: Any, *, field: str = "creatives", tenant_i
         body["format_id"] = _refs_from_option_refs(
             [option_ref], field=f"{field}.format_option_ref", tenant_id=tenant_id
         )[0]
+        return body
+    resolved = _ref_for_kind(kind, creative, tenant_id=tenant_id, product_id=product_id)
+    if resolved is not None:
+        body["format_id"] = resolved
         return body
     raise AdCPInvalidRequestError(
         f"{field} carries format_kind={getattr(kind, 'value', kind)!r} without a format_option_ref; "
@@ -693,7 +772,12 @@ def _legacy_packages(packages: Any, *, field: str, tenant_id: str | None) -> Any
         creatives = body.get("creatives")
         if isinstance(creatives, list):
             body["creatives"] = [
-                legacy_creative_payload(c, field=f"{field}[{index}].creatives[{j}]", tenant_id=tenant_id)
+                legacy_creative_payload(
+                    c,
+                    field=f"{field}[{index}].creatives[{j}]",
+                    tenant_id=tenant_id,
+                    product_id=body.get("product_id") if isinstance(body.get("product_id"), str) else None,
+                )
                 for j, c in enumerate(creatives)
             ]
         out.append(body)
